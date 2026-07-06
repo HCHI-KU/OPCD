@@ -1,6 +1,9 @@
 #!/bin/bash
 set -x
 
+OUTPUT_ROOT="${OEL_OUTPUT_ROOT:-/home/ubuntu/jihun/experiments/oel}"
+mkdir -p "${OUTPUT_ROOT}"
+
 export NCCL_TIMEOUT=36000
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -68,6 +71,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 EXP_MODEL_PATH=${EXP_MODEL_PATH:-$MODEL_PATH}
+EXTRACT_PARAM_OFFLOAD=${OEL_EXTRACT_PARAM_OFFLOAD:-True}
+EXTRACT_OPTIMIZER_OFFLOAD=${OEL_EXTRACT_OPTIMIZER_OFFLOAD:-True}
+EXTRACT_REF_PARAM_OFFLOAD=${OEL_EXTRACT_REF_PARAM_OFFLOAD:-True}
+EXTRACT_GPU_MEMORY_UTILIZATION=${OEL_EXTRACT_GPU_MEMORY_UTILIZATION:-0.8}
 
 if [ "${EXP_SEL_WITH_PREV,,}" = "false" ]; then
     MAX_PROMPT_LENGTH=$(((TEXTGAME_MAX_RESPONSE + 512) * TEXTGAME_MAX_STEPS + 1024))
@@ -92,7 +99,12 @@ export WANDB_INIT_TIMEOUT=600
 export WANDB_RESUME=never
 export HYDRA_FULL_ERROR=1
 
-wandb login ${WANDB_API_KEY}
+# WANDB_API_KEY is sufficient for wandb.init().  Only invoke the interactive
+# CLI fallback when no key was provided; some CLI/Python combinations fail
+# while printing `login --verify` even after the API accepted the key.
+if [ -z "${WANDB_API_KEY:-}" ]; then
+    wandb login --verify
+fi
 
 if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
     python3 -m verl.trainer.main_ppo \
@@ -108,14 +120,14 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         actor_rollout_ref.actor.ppo_max_token_len_per_gpu=$PPO_MAX_TOKEN_LEN_PER_GPU \
         actor_rollout_ref.rollout.max_num_batched_tokens=$PPO_MAX_TOKEN_LEN_PER_GPU \
         actor_rollout_ref.actor.ulysses_sequence_parallel_size=1 \
-        actor_rollout_ref.actor.fsdp_config.param_offload=True \
-        actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
+        actor_rollout_ref.actor.fsdp_config.param_offload=${EXTRACT_PARAM_OFFLOAD} \
+        actor_rollout_ref.actor.fsdp_config.optimizer_offload=${EXTRACT_OPTIMIZER_OFFLOAD} \
         actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
         actor_rollout_ref.rollout.name=vllm \
         actor_rollout_ref.rollout.temperature=0.7 \
-        actor_rollout_ref.rollout.gpu_memory_utilization=0.8 \
+        actor_rollout_ref.rollout.gpu_memory_utilization=${EXTRACT_GPU_MEMORY_UTILIZATION} \
         actor_rollout_ref.rollout.n=1 \
-        actor_rollout_ref.ref.fsdp_config.param_offload=True \
+        actor_rollout_ref.ref.fsdp_config.param_offload=${EXTRACT_REF_PARAM_OFFLOAD} \
         actor_rollout_ref.rollout.val_kwargs.do_sample=True \
         actor_rollout_ref.rollout.val_kwargs.temperature=0.7 \
         actor_rollout_ref.rollout.val_kwargs.top_p=0.8 \
@@ -136,13 +148,13 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         trainer.val_before_train=True \
         trainer.val_only=True \
         trainer.val_samples_limit=${VAL_SAMPLES_LIMIT} \
-        trainer.held_out_size=128 \
-        trainer.held_out_rollout=1 \
+        trainer.held_out_size=${OEL_HELD_OUT_SIZE:-128} \
+        trainer.held_out_rollout=${OEL_HELD_OUT_ROLLOUT:-1} \
         trainer.critic_warmup=0 \
-        trainer.logger=['console'] \
-        trainer.project_name="extract" \
-        trainer.experiment_name="extract" \
-        trainer.n_gpus_per_node=8 \
+        trainer.logger=['console','wandb'] \
+        trainer.project_name=${WANDB_PROJECT:-oel-experience-ablation} \
+        trainer.experiment_name=${EXP_NAME}-seed-${CKPT} \
+        trainer.n_gpus_per_node=${GPUS_PER_NODE:-4} \
         trainer.nnodes=${NNODES} \
         trainer.save_freq=10000000000 \
         trainer.test_freq=10000000000 \
@@ -152,7 +164,7 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         actor_rollout_ref.rollout.free_cache_engine=True \
         actor_rollout_ref.rollout.enable_sleep_hack=True \
         +actor_rollout_ref.rollout.seed=${CKPT} \
-        trainer.validation_data_dir=/tmp/${EXP_NAME}/global_step_${CKPT}/extract_${VAL_SAMPLES_LIMIT}_samples
+        trainer.validation_data_dir=${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/extract_${VAL_SAMPLES_LIMIT}_samples
 else
     sleep infinity
 fi

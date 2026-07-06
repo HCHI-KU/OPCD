@@ -56,7 +56,7 @@ export WANDB_INIT_TIMEOUT=600
 export WANDB_RESUME=never
 export HYDRA_FULL_ERROR=1
 
-wandb login ${WANDB_API_KEY}
+wandb login --verify
 
 if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
     python3 -m verl.trainer.main_ppo \
@@ -97,7 +97,7 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         trainer.logger=['console'] \
         trainer.project_name="extract" \
         trainer.experiment_name="extract" \
-        trainer.n_gpus_per_node=8 \
+        trainer.n_gpus_per_node=${GPUS_PER_NODE:-4} \
         trainer.nnodes=${NNODES} \
         trainer.save_freq=10000000000 \
         trainer.test_freq=10000000000 \

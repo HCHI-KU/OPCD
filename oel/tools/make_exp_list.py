@@ -1,3 +1,4 @@
+import os
 import sys
 
 def make_exp_list(config_str):
@@ -10,7 +11,8 @@ def make_exp_list(config_str):
     val_samples_limit = fields[4]
     val_samples_use = fields[5]
 
-    base_path = f"/tmp/{exp_name}"
+    output_root = os.environ.get("OEL_OUTPUT_ROOT", "/home/ubuntu/jihun/experiments/oel")
+    base_path = os.path.join(output_root, exp_name)
     exp_paths = []
     for step in range(ckpt_start, ckpt_end + ckpt_step, ckpt_step):
         path = f"{base_path}/global_step_{step}/extract_{val_samples_limit}_samples/experiences/experience_{val_samples_use}.txt"
