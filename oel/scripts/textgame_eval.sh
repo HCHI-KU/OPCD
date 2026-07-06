@@ -1,6 +1,9 @@
 #!/bin/bash
 set -x
 
+OUTPUT_ROOT="${OEL_OUTPUT_ROOT:-/home/ubuntu/jihun/experiments/oel}"
+mkdir -p "${OUTPUT_ROOT}"
+
 export NCCL_TIMEOUT=36000
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -57,17 +60,17 @@ export WANDB_INIT_TIMEOUT=600
 export WANDB_RESUME=never
 export HYDRA_FULL_ERROR=1
 
-wandb login ${WANDB_API_KEY}
+wandb login --verify
 
 # merge checkpoint
 if [ "$USE_BSL" = "true" ]; then
     echo "Skipping model merge as USE_BSL is true"
     final_model_path=$MODEL_PATH
 else
-    model_path="/tmp/${EXP_NAME}/global_step_${CKPT}/actor/huggingface"
-    mkdir -p /tmp/${EXP_NAME}/global_step_${CKPT}/actor/huggingface/
-    find /tmp/${EXP_NAME}/global_step_${CKPT}/actor/ -maxdepth 1 -type f ! -name "*.pt" -exec cp {} /tmp/${EXP_NAME}/global_step_${CKPT}/actor/huggingface/ \;
-    python tools/merge_model2hf.py --local_dir /tmp/${EXP_NAME}/global_step_${CKPT}/actor
+    model_path="${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/actor/huggingface"
+    mkdir -p "${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/actor/huggingface/"
+    find "${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/actor/" -maxdepth 1 -type f ! -name "*.pt" -exec cp {} "${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/actor/huggingface/" \;
+    python tools/merge_model2hf.py --local_dir "${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/actor"
     final_model_path=$model_path
 fi
 
@@ -116,7 +119,7 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         trainer.logger=['console'] \
         trainer.project_name="eval" \
         trainer.experiment_name="eval" \
-        trainer.n_gpus_per_node=8 \
+        trainer.n_gpus_per_node=${GPUS_PER_NODE:-4} \
         trainer.nnodes=${NNODES} \
         trainer.save_freq=10000000000 \
         trainer.test_freq=10000000000 \
@@ -126,7 +129,7 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         actor_rollout_ref.rollout.free_cache_engine=True \
         actor_rollout_ref.rollout.enable_sleep_hack=True \
         +actor_rollout_ref.rollout.seed=${CKPT} \
-        trainer.validation_data_dir=/tmp/${EXP_NAME}/global_step_${CKPT}/evaluation
+        trainer.validation_data_dir=${OUTPUT_ROOT}/${EXP_NAME}/global_step_${CKPT}/evaluation
 else
     sleep infinity
 fi

@@ -195,7 +195,20 @@ class TaskRunner:
         # Initialize the workers of the trainer.
         trainer.init_workers()
         # Start the training process.
-        trainer.fit()
+        try:
+            trainer.fit()
+        except Exception as exc:
+            tracking_logger = getattr(trainer, "tracking_logger", None)
+            if tracking_logger is not None:
+                tracking_logger.finish(
+                    exit_code=1,
+                    status="failed",
+                    summary={
+                        "failure/type": type(exc).__name__,
+                        "failure/message": str(exc)[:2000],
+                    },
+                )
+            raise
 
 
 def create_rl_dataset(data_paths, data_config, tokenizer, processor):

@@ -1,4 +1,7 @@
 # EXP_NAME,CKPT_START,CKPT_END,CKPT_STEP,RESUME_POLICY_NAME,RESUME_POLICY_CKPT,PROMPT_VERSION,VAL_SAMPLES_LIMIT,EXP_SEL_WITH_PREV,MAX_RESPONSE_LENGTH,TEXTGAME_NAME,TEXTGAME_MAX_RESPONSE,TEXTGAME_MAX_STEPS,TEXTGAME_NO_THINK,OEL_ROUND,EXP_MODEL_PATH
+OUTPUT_ROOT="${OEL_OUTPUT_ROOT:-/home/ubuntu/jihun/experiments/oel}"
+mkdir -p "${OUTPUT_ROOT}"
+
 if [ "$#" -gt 0 ]; then
     EXPERIMENTS=("$1")
 else
@@ -33,10 +36,10 @@ for EXP_CONFIG in "${EXPERIMENTS[@]}"; do
         MODEL_PATH=$RESUME_POLICY_NAME
         echo "Using huggingface model path: $MODEL_PATH"
     elif [ -n "${RESUME_POLICY_NAME}" ] && [ -n "${RESUME_POLICY_CKPT}" ]; then
-        MODEL_PATH="/tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface"
-        mkdir -p $MODEL_PATH
-        find /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/ -maxdepth 1 -type f ! -name "*.pt" -exec cp {} /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/ \;
-        python tools/merge_model2hf.py --local_dir /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor
+        MODEL_PATH="${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface"
+        mkdir -p "$MODEL_PATH"
+        find "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/" -maxdepth 1 -type f ! -name "*.pt" -exec cp {} "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/" \;
+        python tools/merge_model2hf.py --local_dir "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor"
         echo "Using merged model path: $MODEL_PATH"
     else
         MODEL_PATH=$RESUME_POLICY_NAME

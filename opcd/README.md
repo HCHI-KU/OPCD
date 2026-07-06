@@ -13,11 +13,15 @@ The code is built on [VeRL](https://github.com/volcengine/verl). We provide on-p
 
 If you use A100, H100 or H200:
 
+For this 4-GPU single-node machine, use `export GPUS_PER_NODE=4` and pass
+`--nnodes 1` to the experiment scripts. The local launchers default to 4 GPUs.
+
 ```bash
 bash run_docker.sh
 cd /tmp ; git clone --depth 1 https://github.com/microsoft/LMOps.git
 cd /tmp/LMOps/opcd
 bash setup.sh
+export GPUS_PER_NODE=4
 bash ray_node_setup.sh
 ```
 
@@ -71,7 +75,7 @@ export BEST_EXP_PATH={YOUR_BEST_EXP_PATH}
 
 Experiential knowledge consolidation
 ```bash
-bash scripts/math_consolidate.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-lr5e-6 --nnodes 2 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
+bash scripts/math_consolidate.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-lr5e-6 --nnodes 1 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
 ```
 
 Evaluate checkpoints during consolidation
@@ -81,18 +85,18 @@ bash scripts/math_eval_inturn.sh
 
 You can also use different size between teacher and student. Qwen3-8B teacher distill Qwen3-4B student
 ```bash
-bash scripts/math_consolidate.sh --model Qwen/Qwen3-4B --ref_model_path /tmp/Qwen3-8B --exp_name math-q3-8b-dist-4b-lr5e-6 --nnodes 2 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
+bash scripts/math_consolidate.sh --model Qwen/Qwen3-4B --ref_model_path /tmp/Qwen3-8B --exp_name math-q3-8b-dist-4b-lr5e-6 --nnodes 1 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
 ```
 
 #### Baseline: Context Distillation (off-policy)
 After extraction, first use teacher with knowledge in context to inference and save trajectories and logits
 ```bash
-bash scripts/math_generate_offp.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-offp-data --nnodes 2 --rollout_n 1 --kl_loss_type full --kl_topk 256 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
+bash scripts/math_generate_offp.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-offp-data --nnodes 1 --rollout_n 1 --kl_loss_type full --kl_topk 256 --max_response_length 16384 --exp_path ${BEST_EXP_PATH}
 ```
 
 Then use it to context distill the student (off-policy)
 ```bash
-bash scripts/math_train_offp.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-lr5e-6-offp --nnodes 2 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --exp_path ${BEST_EXP_PATH} --off_policy_save_dir /tmp/math-q3-8b-offp-data/off_policy_data --max_response_length 16384
+bash scripts/math_train_offp.sh --model Qwen/Qwen3-8B --exp_name math-q3-8b-lr5e-6-offp --nnodes 1 --rollout_n 1 --kl_loss_type full --kl_topk 256 --actor_lr 5e-6 --exp_path ${BEST_EXP_PATH} --off_policy_save_dir /tmp/math-q3-8b-offp-data/off_policy_data --max_response_length 16384
 ```
 
 

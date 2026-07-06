@@ -910,11 +910,11 @@ class RayPPOTrainer:
         # Log to each configured logger
         self.validation_generations_logger.log(self.config.trainer.logger, samples, self.global_steps)
 
-    def _validate(self):
+    def _validate(self, logger=None):
         assert self.config.trainer.setting == "textgame"
-        return self._validate_textgame()
+        return self._validate_textgame(logger=logger)
 
-    def _validate_textgame(self):
+    def _validate_textgame(self, logger=None):
         
         """
         TextGame-only validation
@@ -956,14 +956,26 @@ class RayPPOTrainer:
         if eval_wo_experience:
             # NOTE: we dont change heldout set across exp accu and test
             eval_prepend_experience = self.config.trainer.get("eval_prepend_experience", False)
-            EXPERIENCE = ""
+            EVAL_EXPERIENCES = [""]
             if eval_prepend_experience:
                 exp_path = self.config.trainer.experience_path
-                with open(exp_path, "r", encoding="utf-8") as f:
-                    EXPERIENCE = f.read().strip()
                 max_exp_tokens = self.config.trainer.experience_max_length
-                EXPERIENCE = self._truncate_experience(EXPERIENCE, max_exp_tokens)
-                print(f"[Validation TextGame] eval_prepend_experience=True, loaded experience from {exp_path}")
+                if self.config.trainer.get("eval_multi_experience", False):
+                    with open(exp_path, "r", encoding="utf-8") as f:
+                        exp_paths = [line.strip() for line in f if line.strip()]
+                    EVAL_EXPERIENCES = []
+                    for path in exp_paths:
+                        with open(path, "r", encoding="utf-8") as f:
+                            experience = f.read().strip()
+                        EVAL_EXPERIENCES.append(self._truncate_experience(experience, max_exp_tokens))
+                    if not EVAL_EXPERIENCES:
+                        raise ValueError(f"No experience paths found in {exp_path}")
+                    print(f"[Validation TextGame] loaded {len(EVAL_EXPERIENCES)} experiences from {exp_path}")
+                else:
+                    with open(exp_path, "r", encoding="utf-8") as f:
+                        experience = f.read().strip()
+                    EVAL_EXPERIENCES = [self._truncate_experience(experience, max_exp_tokens)]
+                    print(f"[Validation TextGame] loaded experience from {exp_path}")
 
             print(f"[Validation TextGame] eval_wo_experience=True, eval_prepend_experience={eval_prepend_experience}, evaluating on HELD_OUT only...")
             heldout_rewards_all = []
@@ -971,11 +983,16 @@ class RayPPOTrainer:
             for rr in range(HELD_OUT_ROLLOUT):
                 # Seed offset to avoid identical stochasticity across rollouts
                 rr_seeds = [s + 1000003 * rr for s in heldout_seeds]
+                # The extraction stage creates K independently accumulated
+                # contexts.  Use one context per rollout so every condition is
+                # evaluated on the same maps without concatenating unrelated
+                # replicas into an artificially long prompt.
+                experience = EVAL_EXPERIENCES[rr % len(EVAL_EXPERIENCES)]
                 heldout_gen_output = self.actor_rollout_wg.generate_sequences_textgame(
                     env_config=self.textgame_env_config,
                     env_num=HELD_OUT_SIZE,
                     tokenizer=self.tokenizer,
-                    experiences=[EXPERIENCE] * HELD_OUT_SIZE,
+                    experiences=[experience] * HELD_OUT_SIZE,
                     num_steps=num_steps,
                     seeds=rr_seeds,
                     validate=True
@@ -1089,10 +1106,46 @@ class RayPPOTrainer:
                 "avg_traj_tokens": avg_traj_tokens,
                 "history_acc": sample_scores,
             }
+            if logger is not None:
+                logger.log(
+                    data={
+                        "eval/held_out_acc": acc,
+                        "eval/avg_response_tokens": avg_response_length,
+                        "eval/avg_steps": avg_num_steps,
+                        "eval/avg_trajectory_tokens": avg_traj_tokens,
+                        "eval/uses_experience_context": int(eval_prepend_experience),
+                    },
+                    step=self.global_steps,
+                )
             return val_metrics
 
         consumed_samples = 0
         limit = val_samples_limit
+        extraction_audit_rows = []
+        extraction_trace_rows = []
+        audit_columns = [
+            "accumulation_step",
+            "training_seed",
+            "held_out_acc_before_update",
+            "avg_response_tokens",
+            "avg_steps",
+            "avg_trajectory_tokens",
+            "source_reward",
+            "source_stop_reason",
+            "source_trajectory",
+            "previous_experience",
+            "raw_extractor_output",
+            "extracted_delta",
+            "accumulated_experience",
+        ]
+        trace_columns = [
+            "accumulation_step",
+            "held_out_acc_before_update",
+            "source_reward",
+            "source_stop_reason",
+            "extracted_delta",
+            "accumulated_experience",
+        ]
         while consumed_samples < limit:
             current_training_seed = training_seeds[consumed_samples]
             consumed_samples += 1
@@ -1151,6 +1204,22 @@ class RayPPOTrainer:
             
             avg_traj_tokens = sum(all_traj_tokens) / len(all_traj_tokens) if all_traj_tokens else 0.0
             sample_avg_traj_tokens.append(avg_traj_tokens)
+
+            if logger is not None:
+                experience_tokens = len(self.tokenizer.encode(EXPERIENCE, add_special_tokens=False)) if EXPERIENCE else 0
+                experience_items = EXPERIENCE.count("- EXPERIENCE ITEM:") if EXPERIENCE else 0
+                logger.log(
+                    data={
+                        "extraction/held_out_acc": acc,
+                        "extraction/avg_response_tokens": avg_response_length,
+                        "extraction/avg_steps": avg_num_steps,
+                        "extraction/avg_trajectory_tokens": avg_traj_tokens,
+                        "extraction/experience_tokens": experience_tokens,
+                        "extraction/experience_items": experience_items,
+                        "extraction/accumulation_step": consumed_samples,
+                    },
+                    step=consumed_samples,
+                )
             
             print(f"[Validation Step {consumed_samples}] Avg Response Token Length: {avg_response_length:.2f}, Avg Steps: {avg_num_steps:.2f}, Avg Traj Tokens: {avg_traj_tokens:.2f}")
 
@@ -1326,12 +1395,68 @@ class RayPPOTrainer:
             max_exp_tokens = self.config.trainer.experience_max_length
             EXPERIENCE = self._truncate_experience(EXPERIENCE, max_exp_tokens)
 
+            audit_record = {
+                "accumulation_step": consumed_samples,
+                "training_seed": current_training_seed,
+                "held_out_acc_before_update": acc,
+                "avg_response_tokens": avg_response_length,
+                "avg_steps": avg_num_steps,
+                "avg_trajectory_tokens": avg_traj_tokens,
+                "source_reward": exp_traj.get("reward", 0),
+                "source_stop_reason": exp_traj.get("stop_reason", "unknown"),
+                "source_trajectory": multi_full_history,
+                "previous_experience": previous_experience,
+                "raw_extractor_output": exp_text,
+                "extracted_delta": parsed_exp_text,
+                "accumulated_experience": EXPERIENCE,
+            }
+            extraction_audit_rows.append([audit_record[column] for column in audit_columns])
+            source_reward = audit_record["source_reward"]
+            if isinstance(source_reward, dict):
+                source_reward_scalar = sum(float(value) for value in source_reward.values())
+            elif isinstance(source_reward, (int, float)):
+                source_reward_scalar = float(source_reward)
+            else:
+                source_reward_scalar = 0.0
+            experience_tokens_after_update = len(
+                self.tokenizer.encode(EXPERIENCE, add_special_tokens=False)
+            ) if EXPERIENCE else 0
+            experience_items_after_update = EXPERIENCE.count("- EXPERIENCE ITEM:") if EXPERIENCE else 0
+            extraction_trace_rows.append(
+                [
+                    consumed_samples,
+                    acc,
+                    source_reward_scalar,
+                    audit_record["source_stop_reason"],
+                    parsed_exp_text,
+                    EXPERIENCE,
+                ]
+            )
+
             val_data_dir = self.config.trainer.get("validation_data_dir", None)
             if val_data_dir:
                 exp_dir = os.path.join(val_data_dir, "experiences")
                 os.makedirs(exp_dir, exist_ok=True)
                 with open(os.path.join(exp_dir, f"experience_{consumed_samples}.txt"), "w") as f:
                     f.write(EXPERIENCE)
+                audit_dir = os.path.join(val_data_dir, "audit_records")
+                os.makedirs(audit_dir, exist_ok=True)
+                with open(os.path.join(audit_dir, f"step_{consumed_samples}.json"), "w", encoding="utf-8") as f:
+                    json.dump(audit_record, f, ensure_ascii=False, indent=2)
+
+            if logger is not None and "wandb" in logger.logger:
+                import wandb
+
+                latest_table = wandb.Table(columns=audit_columns, data=[extraction_audit_rows[-1]])
+                logger.logger["wandb"].log(
+                    {
+                        "extraction/latest_audit": latest_table,
+                        "extraction/source_reward": source_reward_scalar,
+                        "extraction/experience_tokens_after_update": experience_tokens_after_update,
+                        "extraction/experience_items_after_update": experience_items_after_update,
+                    },
+                    step=consumed_samples,
+                )
 
         val_data_dir = self.config.trainer.get("validation_data_dir", None)
         if val_data_dir:
@@ -1352,6 +1477,31 @@ class RayPPOTrainer:
             safe_write_json("avg_steps.json", sample_avg_steps)
             safe_write_json("avg_traj_tokens.json", sample_avg_traj_tokens)
             safe_write_json(f"{val_samples_limit}.json", val_heldout_samples, indent=2)
+
+            if logger is not None and "wandb" in logger.logger:
+                import wandb
+
+                full_table = wandb.Table(columns=audit_columns, data=extraction_audit_rows)
+                trace_table = wandb.Table(columns=trace_columns, data=extraction_trace_rows)
+                logger.logger["wandb"].log(
+                    {
+                        "extraction/full_audit": full_table,
+                        "extraction/experience_trace": trace_table,
+                    },
+                    step=val_samples_limit,
+                )
+                artifact = wandb.Artifact(
+                    name=f"{self.config.trainer.experiment_name}-audit",
+                    type="extraction-audit",
+                    metadata={
+                        "model": self.config.actor_rollout_ref.model.path,
+                        "task": self.config.trainer.textgame_env_id,
+                        "prompt_version": self.config.trainer.prompt_version,
+                        "steps": val_samples_limit,
+                    },
+                )
+                artifact.add_dir(val_data_dir)
+                logger.logger["wandb"].log_artifact(artifact)
                 
             print(f"[Validation TextGame] Finished saving results to {val_data_dir}")
 
@@ -1385,8 +1535,11 @@ class RayPPOTrainer:
             ) # NOTE: we can change role to rollout later if we don't train it 
             self.resource_pool_to_cls[resource_pool]["actor_rollout"] = actor_rollout_cls
 
-            # Skip creating exp_learner when stage is "consolidate"
-            if self.config.trainer.stage != "consolidate":
+            # Pure evaluation never extracts/updates experience, so loading a
+            # second 4B model only wastes host RAM and can trigger Ray's OOM
+            # killer before evaluation begins.
+            needs_exp_learner = self.config.trainer.stage != "consolidate" and not self.config.trainer.get("eval_wo_experience", False)
+            if needs_exp_learner:
                 resource_pool = self.resource_pool_manager.get_resource_pool(Role.ExpLearner)
                 exp_config = deepcopy(self.config.actor_rollout_ref)
                 if OmegaConf.select(exp_config.model, "exp_model_path", default=None) is not None:
@@ -1458,8 +1611,7 @@ class RayPPOTrainer:
         # we should create rollout at the end so that vllm can have a better estimation of kv cache memory
         self.actor_rollout_wg = all_wg["actor_rollout"]
         self.actor_rollout_wg.init_model()
-        # Skip initializing exp_learner when stage is "consolidate"
-        if self.config.trainer.stage != "consolidate":
+        if self.config.trainer.stage != "consolidate" and not self.config.trainer.get("eval_wo_experience", False):
             self.exp_learner_wg = all_wg["exp_learner"]
             self.exp_learner_wg.init_model()
         else:
@@ -1603,6 +1755,7 @@ class RayPPOTrainer:
             default_backend=self.config.trainer.logger,
             config=OmegaConf.to_container(self.config, resolve=True),
         )
+        self.tracking_logger = logger
 
         self.global_steps = 0
 
@@ -1717,8 +1870,9 @@ Solve the new problem and explain what part of experience you use and how you us
         self.experience_solve_prompt_template = EXPERIENCE_SOLVE_PROMPT_TEMPLATE
 
         if self.val_reward_fn is not None and self.config.trainer.get("val_before_train", True):
-            val_metrics = self._validate()
+            val_metrics = self._validate(logger=logger)
             if self.config.trainer.get("val_only", False):
+                logger.finish(exit_code=0, status="completed")
                 return
 
         # add tqdm
@@ -1790,6 +1944,15 @@ Solve the new problem and explain what part of experience you use and how you us
                     
                     EXPERIENCE = EXPERIENCES[0]
                     self.experience = EXPERIENCES if multi_experience else EXPERIENCES[0]
+                    experience_token_counts = [len(self.tokenizer.encode(exp, add_special_tokens=False)) for exp in EXPERIENCES]
+                    metrics.update(
+                        {
+                            "experience/num_contexts": len(EXPERIENCES),
+                            "experience/mean_tokens": sum(experience_token_counts) / len(experience_token_counts),
+                            "experience/max_tokens": max(experience_token_counts),
+                            "experience/mean_items": sum(exp.count("- EXPERIENCE ITEM:") for exp in EXPERIENCES) / len(EXPERIENCES),
+                        }
+                    )
                     
                     # Fix random seed for experience sampling
                     sampling_seed = self.global_steps + self.config.trainer.oel_round * 1000
@@ -1861,6 +2024,7 @@ Solve the new problem and explain what part of experience you use and how you us
                                 is_last_step = self.global_steps >= self.total_training_steps
                                 self.global_steps += 1
                                 if is_last_step:
+                                    logger.finish(exit_code=0, status="completed")
                                     progress_bar.close()
                                     return
                                 continue
@@ -2032,6 +2196,7 @@ Solve the new problem and explain what part of experience you use and how you us
                             "training/epoch": epoch,
                         }
                     )
+                    metrics.update({f"timing_s/{name}": value for name, value in timing_raw.items()})
                     # collect metrics
                     if not self.is_textgame:
                         metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic))
@@ -2056,6 +2221,7 @@ Solve the new problem and explain what part of experience you use and how you us
                             self.rm_wg.stop_profile()
 
                     if is_last_step:
+                        logger.finish(exit_code=0, status="completed")
                         pprint(f"Final validation metrics: {last_val_metrics}")
                         progress_bar.close()
                         return

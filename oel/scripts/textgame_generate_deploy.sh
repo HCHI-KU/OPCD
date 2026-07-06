@@ -1,6 +1,9 @@
 #!/bin/bash
 set -x
 
+OUTPUT_ROOT="${OEL_OUTPUT_ROOT:-/home/ubuntu/jihun/experiments/oel}"
+mkdir -p "${OUTPUT_ROOT}"
+
 export NCCL_TIMEOUT=36000
 
 # Parse command line arguments
@@ -72,15 +75,17 @@ export WANDB_INIT_TIMEOUT=600
 export WANDB_RESUME=never
 export HYDRA_FULL_ERROR=1
 
-wandb login ${WANDB_API_KEY}
+if [ -z "${WANDB_API_KEY:-}" ]; then
+    wandb login --verify
+fi
 
 
 # Handle resume policy checkpoint if provided
 if [ -n "${RESUME_POLICY_NAME}" ] && [ -n "${RESUME_POLICY_CKPT}" ]; then
-    policy_model_path="/tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface"
-    mkdir -p /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/
-    find /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/ -maxdepth 1 -type f ! -name "*.pt" -exec cp {} /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/ \;
-    python tools/merge_model2hf.py --local_dir /tmp/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor
+    policy_model_path="${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface"
+    mkdir -p "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/"
+    find "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/" -maxdepth 1 -type f ! -name "*.pt" -exec cp {} "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor/huggingface/" \;
+    python tools/merge_model2hf.py --local_dir "${OUTPUT_ROOT}/${RESUME_POLICY_NAME}/global_step_${RESUME_POLICY_CKPT}/actor"
     MODEL_PATH=$policy_model_path
 fi
 
@@ -120,15 +125,15 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         trainer.experience_max_length=${EXPERIENCE_MAX_LENGTH} \
         trainer.textgame_no_think=${TEXTGAME_NO_THINK} \
         trainer.textgame_total_steps=${TOTAL_TRAINING_STEPS} \
-        trainer.experience_path=/tmp/none.txt \
+        trainer.experience_path=${OUTPUT_ROOT}/none.txt \
         trainer.val_before_train=False \
         trainer.on_policy_merge=False \
-        trainer.deploy_save_dir=/tmp/${EXP_NAME}/deploy_data \
+        trainer.deploy_save_dir=${OUTPUT_ROOT}/${EXP_NAME}/deploy_data \
         trainer.critic_warmup=0 \
         trainer.logger=['console','wandb'] \
         trainer.project_name=${WANDB_PROJECT} \
         trainer.experiment_name=${EXP_NAME} \
-        trainer.n_gpus_per_node=8 \
+        trainer.n_gpus_per_node=${GPUS_PER_NODE:-4} \
         trainer.nnodes=${NNODES} \
         trainer.save_freq=2 \
         trainer.test_freq=10000000000 \
@@ -138,7 +143,7 @@ if [ "${OMPI_COMM_WORLD_RANK:-0}" -eq 0 ]; then
         actor_rollout_ref.rollout.enforce_eager=True \
         actor_rollout_ref.rollout.free_cache_engine=True \
         actor_rollout_ref.rollout.enable_sleep_hack=True \
-        trainer.default_local_dir=/tmp/${EXP_NAME}
+        trainer.default_local_dir=${OUTPUT_ROOT}/${EXP_NAME}
 else
     sleep infinity
 fi

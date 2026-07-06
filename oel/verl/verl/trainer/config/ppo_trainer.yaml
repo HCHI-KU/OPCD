@@ -1089,6 +1089,11 @@ trainer:
 
   eval_prepend_experience: False
 
+  # If true, experience_path is a newline-delimited list of experience files.
+  # Validation cycles through one file per rollout instead of prepending the
+  # list itself as text.
+  eval_multi_experience: False
+
   prompt_version: v4
 
   exp_sel_with_prev: True

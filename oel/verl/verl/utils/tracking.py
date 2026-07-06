@@ -50,12 +50,23 @@ class Tracking:
         self.logger = {}
 
         if "tracking" in default_backend or "wandb" in default_backend:
+            import os
             import wandb
 
             settings = None
             if config and config["trainer"].get("wandb_proxy", None):
                 settings = wandb.Settings(https_proxy=config["trainer"]["wandb_proxy"])
-            wandb.init(project=project_name, name=experiment_name, config=config, settings=settings)
+            project_name = project_name or os.environ.get("WANDB_PROJECT", "oel-experience-ablation")
+            tags = [tag.strip() for tag in os.environ.get("WANDB_TAGS", "").split(",") if tag.strip()]
+            wandb.init(
+                project=project_name,
+                name=experiment_name,
+                config=config,
+                settings=settings,
+                group=os.environ.get("WANDB_RUN_GROUP") or None,
+                job_type=os.environ.get("WANDB_JOB_TYPE") or None,
+                tags=tags or None,
+            )
             self.logger["wandb"] = wandb
 
         if "mlflow" in default_backend:
@@ -132,6 +143,16 @@ class Tracking:
         for default_backend, logger_instance in self.logger.items():
             if backend is None or default_backend in backend:
                 logger_instance.log(data=data, step=step)
+
+    def finish(self, exit_code=0, status=None, summary=None):
+        if "wandb" in self.logger:
+            if self.logger["wandb"].run is not None:
+                if status:
+                    self.logger["wandb"].run.summary["run_status"] = status
+                for key, value in (summary or {}).items():
+                    self.logger["wandb"].run.summary[key] = value
+            self.logger["wandb"].finish(exit_code=exit_code)
+            self.logger.pop("wandb", None)
 
     def __del__(self):
         if "wandb" in self.logger:
